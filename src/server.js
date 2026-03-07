@@ -30,10 +30,15 @@ app.use('/api/payments', require('./routes/payment.routes'));
 app.use('/api/reviews', require('./routes/review.routes'));
 app.use('/api/coupons', require('./routes/coupon.routes'));
 app.use('/api/notifications', require('./routes/notification.routes'));
+app.use('/api/providers', require('./routes/provider.routes'));
 
 // Health check
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  res.json({ 
+    status: 'ok', 
+    timestamp: new Date().toISOString(),
+    version: '1.1.0' // Added provider and notification routes
+  });
 });
 
 // Error handling
