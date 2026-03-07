@@ -32,7 +32,7 @@ app.use('/api/coupons', require('./routes/coupon.routes'));
 app.use('/api/notifications', require('./routes/notification.routes'));
 app.use('/api/providers', require('./routes/provider.routes'));
 
-// Health check
+// Health check endpoint
 app.get('/health', (req, res) => {
   res.json({ 
     status: 'ok', 
