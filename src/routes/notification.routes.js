@@ -17,38 +17,21 @@ router.get('/', authenticate, async (req, res) => {
 
     res.json({ notifications: data });
   } catch (error) {
-    console.error('Error fetching notifications:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Get unread count
-router.get('/unread-count', authenticate, async (req, res) => {
-  try {
-    const { count, error } = await supabase
-      .from('notifications')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', req.user.id)
-      .eq('read', false);
-
-    if (error) throw error;
-
-    res.json({ count: count || 0 });
-  } catch (error) {
-    console.error('Error fetching unread count:', error);
-    res.status(500).json({ error: error.message });
+    console.error('Get notifications error:', error);
+    res.status(500).json({ error: 'Failed to fetch notifications' });
   }
 });
 
 // Mark notification as read
 router.patch('/:id/read', authenticate, async (req, res) => {
   try {
-    const { id } = req.params;
-
     const { data, error } = await supabase
       .from('notifications')
-      .update({ read: true })
-      .eq('id', id)
+      .update({
+        is_read: true,
+        read_at: new Date().toISOString(),
+      })
+      .eq('id', req.params.id)
       .eq('user_id', req.user.id)
       .select()
       .single();
@@ -57,73 +40,29 @@ router.patch('/:id/read', authenticate, async (req, res) => {
 
     res.json({ notification: data });
   } catch (error) {
-    console.error('Error marking notification as read:', error);
-    res.status(500).json({ error: error.message });
+    console.error('Mark read error:', error);
+    res.status(500).json({ error: 'Failed to mark notification as read' });
   }
 });
 
 // Mark all as read
-router.patch('/mark-all-read', authenticate, async (req, res) => {
-  try {
-    const { data, error } = await supabase
-      .from('notifications')
-      .update({ read: true })
-      .eq('user_id', req.user.id)
-      .eq('read', false)
-      .select();
-
-    if (error) throw error;
-
-    res.json({ updated: data.length });
-  } catch (error) {
-    console.error('Error marking all as read:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Delete read notifications
-router.delete('/clear-read', authenticate, async (req, res) => {
+router.post('/mark-all-read', authenticate, async (req, res) => {
   try {
     const { error } = await supabase
       .from('notifications')
-      .delete()
+      .update({
+        is_read: true,
+        read_at: new Date().toISOString(),
+      })
       .eq('user_id', req.user.id)
-      .eq('read', true);
+      .eq('is_read', false);
 
     if (error) throw error;
 
-    res.json({ message: 'Read notifications cleared' });
+    res.json({ message: 'All notifications marked as read' });
   } catch (error) {
-    console.error('Error clearing notifications:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Create notification (internal use)
-router.post('/', authenticate, async (req, res) => {
-  try {
-    const { user_id, title, message, type } = req.body;
-
-    const { data, error } = await supabase
-      .from('notifications')
-      .insert([
-        {
-          user_id,
-          title,
-          message,
-          type,
-          read: false,
-        },
-      ])
-      .select()
-      .single();
-
-    if (error) throw error;
-
-    res.status(201).json({ notification: data });
-  } catch (error) {
-    console.error('Error creating notification:', error);
-    res.status(500).json({ error: error.message });
+    console.error('Mark all read error:', error);
+    res.status(500).json({ error: 'Failed to mark all as read' });
   }
 });
 

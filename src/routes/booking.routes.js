@@ -16,17 +16,37 @@ router.post('/guest/address', async (req, res) => {
       pincode,
     } = req.body;
 
-    // Get the guest user (created via script)
-    const { data: guestUser, error: userError } = await supabaseAdmin
+    // Get or create the guest user
+    let { data: guestUser, error: userError } = await supabaseAdmin
       .from('users')
       .select('id')
       .eq('email', 'guest@urbannn.app')
       .single();
 
+    // Auto-create guest user if it doesn't exist
     if (userError || !guestUser) {
-      return res.status(500).json({ 
-        error: 'Guest user not found. Please run: node backend/create-guest-user.js' 
-      });
+      console.log('Guest user not found, creating...');
+      const { data: newGuestUser, error: createError } = await supabaseAdmin
+        .from('users')
+        .upsert([{
+          id: '00000000-0000-0000-0000-000000000001',
+          phone: '0000000000',
+          full_name: 'Guest User',
+          email: 'guest@urbannn.app',
+        }], { onConflict: 'id', ignoreDuplicates: false })
+        .select()
+        .single();
+
+      if (createError) {
+        console.error('Failed to create guest user:', createError);
+        return res.status(500).json({ 
+          error: 'Failed to initialize guest user',
+          details: createError.message
+        });
+      }
+      
+      guestUser = newGuestUser;
+      console.log('Guest user created successfully');
     }
 
     const guest_user_id = guestUser.id;
@@ -96,15 +116,20 @@ router.post('/guest', async (req, res) => {
 
     const parsed_time = parseTimeSlot(scheduled_time);
 
-    // Get service details
-    const { data: service } = await supabase
+    // Get service details - use admin client to bypass RLS
+    const { data: service, error: serviceError } = await supabaseAdmin
       .from('services')
       .select('*')
       .eq('id', service_id)
       .single();
 
+    console.log('Service lookup:', { service_id, found: !!service, error: serviceError?.message });
+
     if (!service) {
-      return res.status(404).json({ error: 'Service not found' });
+      return res.status(404).json({ 
+        error: 'Service not found',
+        detail: `service_id "${service_id}" does not exist. Please run seed.sql on your Supabase database.`
+      });
     }
 
     // Get available provider (auto-assign)
@@ -250,14 +275,19 @@ router.post('/', authenticate, async (req, res) => {
     } = req.body;
 
     // Get service details
-    const { data: service } = await supabase
+    const { data: service, error: serviceError } = await supabaseAdmin
       .from('services')
       .select('*')
       .eq('id', service_id)
       .single();
 
+    console.log('Service lookup (auth):', { service_id, found: !!service, error: serviceError?.message });
+
     if (!service) {
-      return res.status(404).json({ error: 'Service not found' });
+      return res.status(404).json({ 
+        error: 'Service not found',
+        detail: `service_id "${service_id}" does not exist. Please run seed.sql on your Supabase database.`
+      });
     }
 
     // Calculate pricing
