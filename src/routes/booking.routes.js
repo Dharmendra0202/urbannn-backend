@@ -403,3 +403,228 @@ router.post('/:id/cancel', authenticate, async (req, res) => {
 });
 
 module.exports = router;
+
+
+// ============================================
+// BOOKING-PROVIDER INTEGRATION ENDPOINTS
+// ============================================
+
+// Get available providers for a booking
+router.get('/:id/available-providers', async (req, res) => {
+  try {
+    const { id: bookingId } = req.params;
+
+    // Get booking details to determine service type
+    const { data: booking, error: bookingError } = await supabaseAdmin
+      .from('bookings')
+      .select('*, service:services(category, name)')
+      .eq('id', bookingId)
+      .single();
+
+    if (bookingError || !booking) {
+      return res.status(404).json({ error: 'Booking not found' });
+    }
+
+    // Get service category for filtering
+    const serviceCategory = booking.service?.category || booking.service?.name;
+
+    // Get available providers filtered by service specialization
+    const { data: providers, error: providersError } = await supabaseAdmin
+      .from('service_providers')
+      .select('id, full_name, rating, total_jobs, completed_jobs, availability_status, specialization')
+      .eq('status', 'active')
+      .eq('availability_status', 'available')
+      .order('rating', { ascending: false });
+
+    if (providersError) {
+      console.error('Error fetching providers:', providersError);
+      return res.status(500).json({ error: 'Failed to fetch providers' });
+    }
+
+    // Filter providers by service specialization (case-insensitive match)
+    const filteredProviders = providers.filter(provider => {
+      if (!provider.specialization || !Array.isArray(provider.specialization)) {
+        return false;
+      }
+      return provider.specialization.some(spec => 
+        spec.toLowerCase().includes(serviceCategory.toLowerCase()) ||
+        serviceCategory.toLowerCase().includes(spec.toLowerCase())
+      );
+    });
+
+    res.json({ 
+      providers: filteredProviders,
+      booking_service: serviceCategory,
+      total_available: filteredProviders.length
+    });
+  } catch (error) {
+    console.error('Get available providers error:', error);
+    res.status(500).json({ error: 'Failed to fetch available providers' });
+  }
+});
+
+// Assign provider to booking
+router.put('/:id/assign-provider', async (req, res) => {
+  try {
+    const { id: bookingId } = req.params;
+    const { provider_id } = req.body;
+
+    if (!provider_id) {
+      return res.status(400).json({ error: 'provider_id is required' });
+    }
+
+    // Verify booking exists
+    const { data: booking, error: bookingError } = await supabaseAdmin
+      .from('bookings')
+      .select('*')
+      .eq('id', bookingId)
+      .single();
+
+    if (bookingError || !booking) {
+      return res.status(404).json({ error: 'Booking not found' });
+    }
+
+    // Verify provider exists
+    const { data: provider, error: providerError } = await supabaseAdmin
+      .from('service_providers')
+      .select('*')
+      .eq('id', provider_id)
+      .single();
+
+    if (providerError || !provider) {
+      return res.status(404).json({ error: 'Provider not found' });
+    }
+
+    // Update booking with provider assignment
+    const { data: updatedBooking, error: updateError } = await supabaseAdmin
+      .from('bookings')
+      .update({
+        provider_id,
+        status: 'assigned',
+        assigned_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', bookingId)
+      .select(`
+        *,
+        service:services(*),
+        provider:service_providers(*),
+        address:user_addresses(*)
+      `)
+      .single();
+
+    if (updateError) {
+      console.error('Error assigning provider:', updateError);
+      return res.status(500).json({ error: 'Failed to assign provider' });
+    }
+
+    res.json({ 
+      booking: updatedBooking,
+      message: 'Provider assigned successfully'
+    });
+  } catch (error) {
+    console.error('Assign provider error:', error);
+    res.status(500).json({ error: 'Failed to assign provider' });
+  }
+});
+
+// Mark booking as complete
+router.put('/:id/complete', async (req, res) => {
+  try {
+    const { id: bookingId } = req.params;
+
+    // Get booking details
+    const { data: booking, error: bookingError } = await supabaseAdmin
+      .from('bookings')
+      .select('*, provider:service_providers(*)')
+      .eq('id', bookingId)
+      .single();
+
+    if (bookingError || !booking) {
+      return res.status(404).json({ error: 'Booking not found' });
+    }
+
+    // Validate booking status
+    if (booking.status !== 'assigned') {
+      return res.status(400).json({ 
+        error: 'Only assigned bookings can be marked complete',
+        current_status: booking.status
+      });
+    }
+
+    // Calculate earnings
+    const service_amount = booking.total_amount;
+    const commission_rate = booking.provider?.commission_rate || 20.00;
+    const commission_amount = (service_amount * commission_rate) / 100;
+    const provider_earning = service_amount - commission_amount;
+
+    // Start transaction-like operations
+    try {
+      // 1. Update booking status
+      const { data: updatedBooking, error: updateError } = await supabaseAdmin
+        .from('bookings')
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', bookingId)
+        .select(`
+          *,
+          service:services(*),
+          provider:service_providers(*),
+          address:user_addresses(*)
+        `)
+        .single();
+
+      if (updateError) throw updateError;
+
+      // 2. Create provider earnings record
+      const { data: earnings, error: earningsError } = await supabaseAdmin
+        .from('provider_earnings')
+        .insert([{
+          provider_id: booking.provider_id,
+          booking_id: bookingId,
+          service_amount,
+          commission_amount,
+          provider_earning,
+          payment_status: 'pending',
+          created_at: new Date().toISOString()
+        }])
+        .select()
+        .single();
+
+      if (earningsError) throw earningsError;
+
+      // 3. Update provider statistics
+      const { error: statsError } = await supabaseAdmin
+        .from('service_providers')
+        .update({
+          total_jobs: (booking.provider.total_jobs || 0) + 1,
+          completed_jobs: (booking.provider.completed_jobs || 0) + 1,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', booking.provider_id);
+
+      if (statsError) throw statsError;
+
+      res.json({ 
+        booking: updatedBooking,
+        earnings,
+        message: 'Booking marked as complete successfully'
+      });
+    } catch (transactionError) {
+      console.error('Transaction error during completion:', transactionError);
+      // Note: Supabase doesn't support true transactions in this way
+      // In production, consider using Supabase RPC functions for atomic operations
+      return res.status(500).json({ 
+        error: 'Failed to complete booking',
+        details: transactionError.message
+      });
+    }
+  } catch (error) {
+    console.error('Complete booking error:', error);
+    res.status(500).json({ error: 'Failed to complete booking' });
+  }
+});
+
